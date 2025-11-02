@@ -1,0 +1,286 @@
+name: Deploy FUAM
+
+#Sets the trigger to manual along with required parameters
+on:
+  workflow_dispatch:
+      inputs:
+        Azure_Tenant_ID:
+          description: 'Tenant ID of target Microsoft Entra Tenant'
+          required: true
+          default: 'TENANT_ID'
+          type: string
+        Client_ID:
+          description: 'Client ID of service principal used for FUAM connections and deployment'
+          required: true
+          default: '00000000-0000-0000-0000-000000000000'
+          type: string
+        Client_Secret:
+          description: 'Secret value of SPN used for FUAM connections and deployment'
+          required: true
+          default: 'SECRET'
+          type: string
+        # This user or group will have permissions added to both the connections and the workspace
+        EntraObjectId:
+          description: 'Object Id of Entra user to add as FUAM admin'
+          required: true
+          default: '00000000-0000-0000-0000-000000000000'
+          type: string
+        WorkspaceName:
+          description: 'Workspace name'
+          required: true
+          default: 'FUAM'
+          type: string
+        CapacityName:
+          description: 'Fabric capacity name'
+          required: true
+          default: 'CAPACITY_NAME'
+          type: string
+
+
+
+# Specifies ResourceUrl and the notebok item
+# You can also add items in scope here
+env:
+  resourceUrl: https://api.fabric.microsoft.com
+  FirstItemsInScope: "Notebook,Environment,Lakehouse,DataPipeline"
+  SecondItemsInScope: "Report,SemanticModel"
+  Notebook1Name: "Deploy_FUAM_post_deployment.Notebook"
+  Notebook2Name: "Init_FUAM_Lakehouse_Tables.Notebook"
+  Notebook3Name: "Refresh_SQLEndpoints.Notebook"
+  Notebook4Name: "Refresh_SemanticModels.Notebook"
+  pbi_connection_name: "fuam pbi-service-api admin"
+  pbibaseUrl: "https://api.powerbi.com/v1.0/myorg/admin"
+  pbiaudience: "https://analysis.windows.net/powerbi/api"
+  fabric_connection_name: "fuam fabric-service-api admin"
+  fabricbaseUrl: "https://api.fabric.microsoft.com/v1/admin"
+  fabricaudience: "https://api.fabric.microsoft.com"
+
+
+jobs:
+
+    # Job to create connections
+  'CreateConnections':
+    runs-on: windows-latest
+
+        # Steps represent a sequence of tasks that will be executed as part of the job
+    steps:
+      # Use specific version of Python
+      - name: Setup Python
+        uses: actions/setup-python@v5.5.0
+        with:
+          # Version range or exact version of Python or PyPy to use, using SemVer's version range syntax. Reads from .python-version if unset.
+          python-version: 3.12
+
+      # Install necessary libraries
+      - name: Install necessary python libraries
+        run: |
+            python -m pip install --upgrade pip
+            pip install ms-fabric-cli
+      
+      # Authenticate as Service Principal for Fabric-CLI
+      - name: Authenticate as Service Principal for Fabric-CLI
+        run: |
+            # Setting plain-test fallback which is recommended for CI/CD on GitHub runners 
+            fab config set encryption_fallback_enabled true
+            fab auth login -u ${{github.event.inputs.Client_ID}} -p ${{github.event.inputs.Client_Secret}} --tenant ${{github.event.inputs.Azure_Tenant_ID}} 
+
+      # Create Power BI connection if does not exist. Needs to be done before workspace is populated.
+      - name: Create pbi connections if it does not exist
+        run: |
+          $connections = fab ls .connections | Select-String '${{env.pbi_connection_name}}'
+
+          if ($connections) {
+              Write-Host "✅ Connection ${{env.pbi_connection_name}} already exists."
+          } else {
+              Write-Host "Creating Connection ${{env.pbi_connection_name}}."
+              fab create .connections/${{env.pbi_connection_name}}.connection -P connectionDetails.type=WebForPipeline,connectionDetails.creationMethod=WebForPipeline.Contents,connectionDetails.parameters.baseUrl=${{env.pbibaseUrl}},connectionDetails.parameters.audience=${{env.pbiaudience}},credentialDetails.type=ServicePrincipal,credentialDetails.tenantId=${{github.event.inputs.Azure_Tenant_ID}},credentialDetails.servicePrincipalClientId=${{github.event.inputs.Client_ID}},credentialDetails.servicePrincipalSecret=${{github.event.inputs.Client_Secret}}
+              #  fab create .connections/${{env.pbi_connection_name}}.connection -P connectionDetails.type=WebForPipeline,connectionDetails.creationMethod=WebForPipeline.Contents,connectionDetails.parameters.baseUrl="https://api.powerbi.com/v1.0/myorg/admin",connectionDetails.parameters.audience="https://analysis.windows.net/powerbi/api",credentialDetails.type=Anonymous
+          }
+
+      # Create Fabric connection if does not exist. Needs to be done before workspace is populated.
+      - name: Create Fabric connections if it does not exist
+        run: |
+          $connections = fab ls .connections | Select-String '${{env.fabric_connection_name}}'
+
+          if ($connections) {
+              Write-Host "✅ Connection ${{env.fabric_connection_name}} already exists."
+          } else {
+              Write-Host "Creating Connection ${{env.fabric_connection_name}}."
+              fab create .connections/${{env.fabric_connection_name}}.connection -P connectionDetails.type=WebForPipeline,connectionDetails.creationMethod=WebForPipeline.Contents,connectionDetails.parameters.baseUrl=${{env.fabricbaseUrl}},connectionDetails.parameters.audience=${{env.fabricaudience}},credentialDetails.type=ServicePrincipal,credentialDetails.tenantId=${{github.event.inputs.Azure_Tenant_ID}},credentialDetails.servicePrincipalClientId=${{github.event.inputs.Client_ID}},credentialDetails.servicePrincipalSecret=${{github.event.inputs.Client_Secret}}
+          }
+
+      # Add permissions for the specified Entra object id to the pbi connection if not already there
+      - name: Add permissions to the pbi connection
+        run: |
+          $permissions = fab acl get .connections/${{env.pbi_connection_name}}.Connection -q [*].principal.id | Select-String ${{github.event.inputs.EntraObjectId}}
+
+          if ($permissions) {
+              Write-Host "✅ Permissions for ${{github.event.inputs.EntraObjectId}} already exist on the Power BI connection."
+          } else {
+              Write-Host "Adding permissions for ${{github.event.inputs.EntraObjectId}} to the Power BI connection."
+
+              $pbiconnectionid = fab get .connections/${{env.pbi_connection_name}}.connection -q id
+
+              $body = @{
+              principal = @{
+                  id = "${{github.event.inputs.EntraObjectId}}"
+                  type = "User"  
+              }
+              role = "Owner"
+              } | ConvertTo-Json -Compress
+              
+              # Create a temp file path and rite with UTF-8 WITHOUT BOM
+              $tempFile = [System.IO.Path]::GetTempFileName() + ".json"
+              $utf8Encoding = New-Object System.Text.UTF8Encoding $false
+              [System.IO.File]::WriteAllText($tempFile, $body, $utf8Encoding)
+
+              fab api -X post "connections/$pbiconnectionid/roleAssignments" -H "Content-Type=application/json" -i $tempFile
+          }
+          
+
+      # Add permissions for the specified Entra object id to the fabric connection  if not already there
+      - name: Add permissions to the fabric connection
+        run: |
+          $permissions = fab acl get .connections/${{env.fabric_connection_name}}.Connection -q [*].principal.id | Select-String ${{github.event.inputs.EntraObjectId}}
+
+          if ($permissions) {
+              Write-Host "✅ Permissions for ${{github.event.inputs.EntraObjectId}} already exist on the Fabric connection."
+          } else {
+              Write-Host "Adding permissions for ${{github.event.inputs.EntraObjectId}} to the Fabric connection."
+
+              $fabricconnectionid = fab get .connections/${{env.fabric_connection_name}}.connection -q id
+            
+              $body = @{
+              principal = @{
+                  id = "${{github.event.inputs.EntraObjectId}}"
+                  type = "User"  
+              }
+              role = "Owner"
+              } | ConvertTo-Json -Compress
+              
+              # Create a temp file path and rite with UTF-8 WITHOUT BOM
+              $tempFile = [System.IO.Path]::GetTempFileName() + ".json"
+              $utf8Encoding = New-Object System.Text.UTF8Encoding $false
+              [System.IO.File]::WriteAllText($tempFile, $body, $utf8Encoding)
+
+              fab api -X post "connections/$fabricconnectionid/roleAssignments" -H "Content-Type=application/json" -i $tempFile          
+          }
+
+  # # Job to create and populate
+  'CreateandPopulateWorkspace':
+    # Set the dependency for the connections
+    needs: CreateConnections
+    # I use a GitHub-Hosted runner here, you can opt to use a self-hosted one instead
+    runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+
+    # Steps represent a sequence of tasks that will be executed as part of the job
+    steps:
+
+      # Use specific version of Python
+      - name: Setup Python
+        uses: actions/setup-python@v5.5.0
+        with:
+          # Version range or exact version of Python or PyPy to use, using SemVer's version range syntax. Reads from .python-version if unset.
+          python-version: 3.12
+
+      # Install necessary libraries
+      - name: Install necessary python libraries
+        run: |
+          python -m pip install --upgrade pip
+          pip install ms-fabric-cli
+          pip install fabric-cicd
+      
+      # Authenticate as Service Principal for Fabric-CLI
+      - name: Authenticate as Service Principal for Fabric-CLI
+        run: |
+            # Setting plain-test fallback which is recommended for CI/CD on GitHub runners 
+            fab config set encryption_fallback_enabled true
+            fab auth login -u ${{github.event.inputs.Client_ID}} -p ${{github.event.inputs.Client_Secret}} --tenant ${{github.event.inputs.Azure_Tenant_ID}} 
+      
+      # Create the workspace with Fabric-CLI
+      - name: Create the workspace with ms-fabric-cli
+        run: |
+            fab create ${{github.event.inputs.WorkspaceName}}.Workspace -P capacityname=${{github.event.inputs.CapacityName}}
+
+      # Add permissions to workspace
+      - name: Add permissions to workspace
+        run: |
+          fab acl set ${{github.event.inputs.WorkspaceName}}.Workspace -I ${{github.event.inputs.EntraObjectId}} -R admin -f
+
+      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
+      - uses: actions/checkout@v4.2.2
+
+      # Replace the PBI and Fabric connection ID's in the repository parameter file
+      - name: Replace the PBI and Fabric connection ID's in the parameter file in the checked out clone of the repository on the GitHub runner
+        run: |      
+          $pbiconnectionid = fab get .connections/${{env.pbi_connection_name}}.connection -q id
+          $fabricconnectionid = fab get .connections/${{env.fabric_connection_name}}.connection -q id
+
+          # Path to parameter.yml file
+          $filePath = "workspace\parameter.yml"
+
+          # Read file, replace value, overwrite file
+          (Get-Content $filePath) -replace 'pbiconnectionid', $pbiconnectionid | Set-Content $filePath
+          (Get-Content $filePath) -replace 'fabricconnectionid', $fabricconnectionid | Set-Content $filePath
+
+      # Authenticate as Service Principal for fabric-cicd
+      - name: Authenticate as Service Principal for fabric-cicd
+        run: |
+          Install-Module -Name Az.Accounts -AllowClobber -Force
+
+          $SecureStringPwd = ConvertTo-SecureString ${{github.event.inputs.Client_Secret}} -AsPlainText -Force
+          $pscredential = New-Object -TypeName System.Management.Automation.PSCredential -ArgumentList ${{github.event.inputs.Client_ID}}, $SecureStringPwd
+                            
+          Connect-AzAccount -ServicePrincipal -Credential $pscredential -Tenant ${{github.event.inputs.Azure_Tenant_ID}}    
+
+       # Run script to deploy all items APART FROM reports and semantic models with fabric-cicd to new workspace
+      - name: Run script to get the workspace Id and deploy FUAM with fabric-cicd to new workspace
+        run: |
+          $WorkspaceId = fab get ${{github.event.inputs.WorkspaceName}}.Workspace -q id
+          python auth_spn_secret_AzDo.py --WorkspaceId $WorkspaceId --Environment "Prod" --RepositoryDirectory ".\workspace" --ItemsInScope  ${{env.FirstItemsInScope}}
+        
+       # Run script to find the databaseid values for the new SQL endpoints and replace them in the parameter file
+      - name: Run script to find the databaseid values for the new SQL endpoints
+        run: |          
+          $WorkspaceId = fab get ${{github.event.inputs.WorkspaceName}}.Workspace -q id
+
+          $response = fab api -X get "/workspaces/$WorkspaceId/items?itemType=SQLEndpoint"
+
+          $data = $response | ConvertFrom-Json
+
+          $databaseid = ($data.text.value | Where-Object {
+              $_.displayName -eq "FUAM_Lakehouse" -and $_.type -eq "SQLEndpoint"
+          }).id
+
+          # Path to parameter.yml file
+          $filePath = "workspace\parameter.yml"
+
+          # Read file, replace value, overwrite file
+            (Get-Content $filePath) -replace 'databaseid', $databaseid | Set-Content $filePath
+
+       # Run script to deploy reports and semantic models with fabric-cicd to new workspace
+      - name: Run script to get the workspace Id and deploy FUAM with fabric-cicd to new workspace
+        run: |
+          $WorkspaceId = fab get ${{github.event.inputs.WorkspaceName}}.Workspace -q id
+          python auth_spn_secret_AzDo.py --WorkspaceId $WorkspaceId --Environment "Prod" --RepositoryDirectory ".\workspace" --ItemsInScope  ${{env.SecondItemsInScope}}
+
+      # Run script to import the FUAM notebooks into the new workspace
+      - name: Run script to import the post deployment FUAM notebook and the refresm SQLendpoint and SM notebook into the new workspace
+        run: |
+          fab import -f /${{github.event.inputs.WorkspaceName}}.Workspace/${{env.Notebook1Name}} -i ${{env.Notebook1Name}} 
+          fab import -f /${{github.event.inputs.WorkspaceName}}.Workspace/${{env.Notebook3Name}} -i ${{env.Notebook3Name}} 
+          # Note that this imports the Refresh_Semantic models notebook you can run manually
+          fab import -f /${{github.event.inputs.WorkspaceName}}.Workspace/${{env.Notebook4Name}} -i ${{env.Notebook4Name}}
+
+      # Run the post deployment notebook
+      - name: Run the post-deployment notebooks in the new workspace
+        run: |
+          # Run the post-deployment notebook which contains all tasks up until refreshing SQL Endpoint for Config_Lakehouse
+          fab job run /${{github.event.inputs.WorkspaceName}}.Workspace/${{env.Notebook1Name}}  -P _inlineInstallationEnabled:bool=true
+          # Run the Init_FUAM_Lakehouse_Tables notebook separately to avoid permission issues
+          fab job run /${{github.event.inputs.WorkspaceName}}.Workspace/${{env.Notebook2Name}}  -P _inlineInstallationEnabled:bool=true
+          # Run the Refresh_SQLEndpoints_and_SemanticModels notebook separately to separate processes
+          fab job run /${{github.event.inputs.WorkspaceName}}.Workspace/${{env.Notebook3Name}}  -P _inlineInstallationEnabled:bool=true
+

@@ -1,0 +1,40 @@
+find_replace:
+    # Replace wrokspace GUID
+    - find_value: "48eee67d-146c-4ad6-acf2-eb97fe6f0e08" # Original Workspace GUID
+      replace_value:
+        Test: "$workspace.id" # New FUAM_Backup_Lakehouse GUID
+        Prod: "$workspace.id" # New FUAM_Backup_Lakehouse GUID
+    # Replace FUAM_Backup_Lakehouse GUID
+    # - find_value: "e6f05fd1-02a3-4e4e-ac30-98c16d40a0c2" # Original Lakehouse GUID
+    #   replace_value:
+    #     Test: "$items.Lakehouse.FUAM_Backup_Lakehouse.id" # New FUAM_Backup_Lakehouse GUID
+    #     Prod: "$items.Lakehouse.FUAM_Backup_Lakehouse.id" # New FUAM_Backup_Lakehouse GUID
+    # Replace FUAM_Lakehouse GUID
+    - find_value: "11111111-1111-1111-1111-111111111111" # Original Lakehouse GUID
+      replace_value:
+        Test: "$items.Lakehouse.FUAM_Lakehouse.id" # New FUAM_Backup_Lakehouse GUID
+        Prod: "$items.Lakehouse.FUAM_Lakehouse.id" # New FUAM_Backup_Lakehouse GUID        
+    # Replace SQL Endpoint connection string
+    - find_value: "madeupconnection.datawarehouse.fabric.microsoft.com" # Original SQL endpoint connection string
+      replace_value:
+        Test: "$items.Lakehouse.FUAM_Lakehouse.sqlendpoint" # New SQL Endpoint connection string
+        Prod: "$items.Lakehouse.FUAM_Lakehouse.sqlendpoint" # New SQL Endpoint connection string  
+    # Replace fuam pbi-service-api admin connection id
+    # NOTE that the pbiconnectionid value is a placeholder and replacement values are dynamically generated in the workflow file for now.
+    - find_value: "22222222-2222-2222-2222-222222222222" # Original fuam pbi-service-api admin connection id
+      replace_value:
+        Test: "pbiconnectionid" # New fuam pbi-service-api admin connection id
+        Prod: "pbiconnectionid" # fuam pbi-service-api admin connection id
+    # Replace fuam fabric-service-api admin connection id
+    # NOTE that the fabricconnectionid value is a placeholder and replacement values are dynamically generated in the workflow file for now.
+    - find_value: "33333333-3333-3333-3333-333333333333" # Original fuam fabric-service-api admin connection id
+      replace_value:
+        Test: "fabricconnectionid" # New fuam fabric-service-api admin connection id
+        Prod: "fabricconnectionid" # fuam fuam fabric-service-api admin connection id
+    # Replace FUAM_Lakehouse SQL Endpoint database id
+    # NOTE that the databaseid value is a placeholder and replacement values are dynamically generated in the workflow file for now.
+    - find_value: "44444444-4444-4444-4444-444444444444" # Original SQL endpoint connection string
+      replace_value:
+        Test: "databaseid" # New SQL Endpoint database id
+        Prod: "databaseid" # New SQL Endpoint database id 
+      item_type: "SemanticModel"

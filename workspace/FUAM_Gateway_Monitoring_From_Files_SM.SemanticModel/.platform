@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "SemanticModel",
+    "displayName": "FUAM_Gateway_Monitoring_From_Files_SM"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "c4f0e42a-5c28-a9f7-4902-6dbd5e39bce1"
+  }
+}

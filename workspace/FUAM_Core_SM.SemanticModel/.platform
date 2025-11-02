@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "SemanticModel",
+    "displayName": "FUAM_Core_SM"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "5f9a7dd6-6f3a-9651-46d1-70463a2f1292"
+  }
+}
